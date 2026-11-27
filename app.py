@@ -6844,10 +6844,10 @@ def _fleet_telemetrie_profile_live_takt_bestaetigt(data, status, jetzt=None):
         abstände = {}
     schnelle_felder = 0
     schnelle_fahrfelder = 0
-    camp_aktiv = _fleet_telemetrie_profile_camp_aktiv(data)
+    standklima_aktiv = _fleet_telemetrie_profile_standklima_aktiv(data)
     takt_felder = (
         FLEET_TELEMETRIE_PROFILE_CAMP_TAKTFELDER
-        if camp_aktiv else FLEET_TELEMETRIE_PROFILE_LIVE_BESTAETIGUNGSFELDER
+        if standklima_aktiv else FLEET_TELEMETRIE_PROFILE_LIVE_BESTAETIGUNGSFELDER
     )
     for feld in takt_felder:
         letzter = _fleet_telemetrie_timestamp_sekunden(
@@ -6886,7 +6886,7 @@ def _fleet_telemetrie_profile_live_takt_bestaetigt(data, status, jetzt=None):
                 schnelle_fahrfelder += 1
     if _fleet_telemetrie_profile_fahrzeug_fährt(data) and schnelle_fahrfelder < 1:
         return False
-    if camp_aktiv:
+    if standklima_aktiv:
         # Konstanter Strom wird nicht erneut gesendet; schnelle Spannung reicht.
         return schnelle_felder >= 1
     return schnelle_felder >= FLEET_TELEMETRIE_PROFILE_LIVE_BESTAETIGUNG_MIN_FELDER
@@ -6928,14 +6928,32 @@ def _fleet_telemetrie_profile_camp_aktiv(data):
     )
 
 
+def _fleet_telemetrie_profile_standklima_aktiv(data):
+    """Erkenne Camp oder Vorklimatisierung für die Live-Taktprüfung im Stand."""
+
+    if _fleet_telemetrie_profile_camp_aktiv(data):
+        return True
+    if not isinstance(data, dict):
+        return False
+    klima = data.get("climate_state")
+    return (
+        _normalisiere_dashboard_state(data.get("state")) == "online"
+        and not _fleet_telemetrie_profile_fahrzeug_fährt(data)
+        and not _fleet_telemetrie_profile_ladend(data)
+        and isinstance(klima, dict)
+        and _fleet_telemetrie_wahr(klima.get("is_climate_on"))
+    )
+
+
 def _fleet_telemetrie_profile_live_neuversand_aktiv(status, jetzt):
-    """Erlaube die Taktreparatur bei Fahrbewegung oder eingeschaltetem Camp."""
+    """Erlaube die Taktreparatur bei Fahrbewegung oder aktiver Standklimatisierung."""
 
     if not isinstance(status, dict) or status.get("live_retry_active") is not True:
         return False
     if status.get("target") != "live":
         return False
-    # Camp wird aus Laufzeitdaten neu geprüft, nicht aus dem Statusfile geladen.
+    # Standklima nutzt den bestehenden Camp-Statusschlüssel und wird aus
+    # Laufzeitdaten neu geprüft, nicht aus dem Statusfile geladen.
     return (
         status.get("live_retry_camp_active") is True
         or _fleet_telemetrie_profile_live_neuversand_fahrt_aktuell(status, jetzt)
@@ -6985,7 +7003,7 @@ def _fleet_telemetrie_profile_live_neuversand_starten(status, jetzt):
     status["config_sync_updated_at"] = jetzt
     status["updated_at"] = jetzt
     logging.warning(
-        "Fleet-Telemetry-Live-Takt fehlt bei Fahrt oder aktivem Camp-Modus; "
+        "Fleet-Telemetry-Live-Takt fehlt bei Fahrt oder aktiver Standklimatisierung; "
         "das Live-Profil wird kontrolliert neu bestätigt"
     )
     return True
@@ -7007,10 +7025,10 @@ def _fleet_telemetrie_profile_live_takt_stabil(data, jetzt=None):
         return False
     stabile_felder = 0
     stabile_fahrfelder = 0
-    camp_aktiv = _fleet_telemetrie_profile_camp_aktiv(data)
+    standklima_aktiv = _fleet_telemetrie_profile_standklima_aktiv(data)
     takt_felder = (
         FLEET_TELEMETRIE_PROFILE_CAMP_TAKTFELDER
-        if camp_aktiv else FLEET_TELEMETRIE_PROFILE_LIVE_STABIL_FELDER
+        if standklima_aktiv else FLEET_TELEMETRIE_PROFILE_LIVE_STABIL_FELDER
     )
     for feld in takt_felder:
         letzter = _fleet_telemetrie_timestamp_sekunden(empfangen.get(feld), jetzt)
@@ -7050,7 +7068,7 @@ def _fleet_telemetrie_profile_live_takt_stabil(data, jetzt=None):
         and stabile_fahrfelder < 1
     ):
         return False
-    if camp_aktiv:
+    if standklima_aktiv:
         return stabile_felder >= 1
     return stabile_felder >= FLEET_TELEMETRIE_PROFILE_LIVE_STABIL_MIN_FELDER
 
@@ -8201,7 +8219,7 @@ def _fleet_telemetrie_profile_sync_erneut_pruefen():
         and status_vorprüfung.get("target") == "live"
         and (
             _fleet_telemetrie_profile_fahrzeug_bewegt_sich(datenstand, jetzt)
-            or _fleet_telemetrie_profile_camp_aktiv(datenstand)
+            or _fleet_telemetrie_profile_standklima_aktiv(datenstand)
             or status_vorprüfung.get("live_retry_camp_active") is True
         )
     )
@@ -8575,8 +8593,8 @@ def _fleet_telemetrie_profile_aktualisieren(cache_id, data):
         data,
         jetzt,
     )
-    camp_aktiv = _fleet_telemetrie_profile_camp_aktiv(data)
-    schneller_takt_erwartet = fahrzeug_bewegt_sich or camp_aktiv
+    standklima_aktiv = _fleet_telemetrie_profile_standklima_aktiv(data)
+    schneller_takt_erwartet = fahrzeug_bewegt_sich or standklima_aktiv
     profil_anfordern = None
     bootstrap_ausbau_angefordert = False
     with _fleet_telemetry_profile_lock:
@@ -8694,7 +8712,7 @@ def _fleet_telemetrie_profile_aktualisieren(cache_id, data):
         if bewegung_aktiv and status.get("live_retry_last_moving_at") != jetzt:
             status["live_retry_last_moving_at"] = jetzt
             status_geändert = True
-        camp_reparatur_prüfbar = ziel == "live" and camp_aktiv
+        camp_reparatur_prüfbar = ziel == "live" and standklima_aktiv
         if status.get("live_retry_camp_active") is not camp_reparatur_prüfbar:
             status["live_retry_camp_active"] = camp_reparatur_prüfbar
             status_geändert = True

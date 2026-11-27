@@ -20,6 +20,8 @@ var ROUTENPUNKT_MAX_SPRUNG_METER = 500 * 1000;
 var NAVIGATIONS_ZIEL_NULL_EPSILON = 1e-6;
 var STREAM_WIEDERVERBINDUNG_MS = 250;
 var STREAM_MAX_VERZOEGERUNG_MS = 10000;
+var STREAM_MAX_STILLE_MS = 15000;
+var streamLetzterEmpfang = null;
 var streamWiederverbindungsTimer = null;
 // Default view if no coordinates are available
 var DEFAULT_POS = [51.4556, 7.0116];
@@ -4320,6 +4322,19 @@ $('#vehicle-select').on('change', function() {
 });
 
 
+function pruefeStreamVerbindung() {
+    // Heartbeats kommen auch bei unveränderten Fahrzeugwerten. Bleiben sie
+    // aus, kann die Verbindung ohne onerror hängen (z. B. nach Standby).
+    if (!currentVehicle || !eventSource || statusAbfrageTimer ||
+            streamWiederverbindungsTimer || streamLetzterEmpfang == null) {
+        return;
+    }
+    if (Date.now() - streamLetzterEmpfang >= STREAM_MAX_STILLE_MS) {
+        verzoegertenStreamNeuStarten();
+    }
+}
+
+
 function streamIstVerzoegert(ts) {
     var millis = leseZeitstempelMillis(ts);
     return millis != null && Date.now() - millis > STREAM_MAX_VERZOEGERUNG_MS;
@@ -4363,8 +4378,10 @@ function startStream() {
         eventSource.close();
     }
     showLoading();
+    streamLetzterEmpfang = Date.now();
     eventSource = new EventSource('/stream/' + currentVehicle);
     eventSource.onmessage = function(e) {
+        streamLetzterEmpfang = Date.now();
         var data = JSON.parse(e.data);
         if (streamIstVerzoegert(data.stream_sent_at)) {
             verzoegertenStreamNeuStarten();
@@ -4376,6 +4393,7 @@ function startStream() {
         }
     };
     eventSource.addEventListener('stream', function(e) {
+        streamLetzterEmpfang = Date.now();
         try {
             var data = JSON.parse(e.data);
             if (streamIstVerzoegert(data.stream_heartbeat_at)) {
@@ -4505,8 +4523,14 @@ function checkAppVersion() {
     });
 }
 
+document.addEventListener('visibilitychange', function() {
+    if (!document.hidden) pruefeStreamVerbindung();
+});
+window.addEventListener('online', pruefeStreamVerbindung);
+
 setInterval(checkAppVersion, 60000);
 setInterval(function() {
+    pruefeStreamVerbindung();
     updateDataAge();
     zeichneVehicleState();
     zeichneTelemetryProfile();

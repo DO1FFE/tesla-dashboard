@@ -6479,7 +6479,7 @@ def test_fleet_telemetrie_camp_worker_schuetzt_neuverbindung(
 
 
 @pytest.mark.parametrize("klima_an, ziel", [(False, "parked"), (True, "live")])
-def test_fleet_telemetrie_camp_aus_stoppt_reparatur_ohne_fahrbewegung(
+def test_fleet_telemetrie_camp_aus_berücksichtigt_weiterlaufende_klimaanlage(
     camp_profil_überwachung, klima_an, ziel,
 ):
     daten, jetzt, gesendet = camp_profil_überwachung
@@ -6494,8 +6494,11 @@ def test_fleet_telemetrie_camp_aus_stoppt_reparatur_ohne_fahrbewegung(
     app._fleet_telemetrie_profile_sync_erneut_pruefen()
 
     assert status["target"] == ziel
-    assert status["live_retry_camp_active"] is False
-    assert app._fleet_telemetrie_profile_live_neuversand_aktiv(status, jetzt[0]) is False
+    assert status["live_retry_camp_active"] is klima_an
+    assert (
+        app._fleet_telemetrie_profile_live_neuversand_aktiv(status, jetzt[0])
+        is klima_an
+    )
     assert gesendet == []
 
 
@@ -8748,3 +8751,73 @@ def test_fleet_telemetrie_automatischer_token_refresh_ueberspringt_frischen_toke
     )
 
     assert app._fleet_telemetrie_oauth_token_automatisch_erneuern() is False
+
+
+@pytest.mark.parametrize("gang", [None, "P"])
+def test_vorklimatisierung_repariert_live_und_bestätigt_akkutakt(
+    camp_profil_überwachung, gang,
+):
+    daten, jetzt, gesendet = camp_profil_überwachung
+    daten["climate_state"]["climate_keeper_mode"] = "off"
+    daten["drive_state"] = {"shift_state": gang, "speed": None}
+
+    app._fleet_telemetrie_profile_sync_erneut_pruefen()
+
+    assert gesendet == [("live", 2000.0)]
+    assert app._fleet_telemetry_profile_status["current"] == "parked"
+    assert app._fleet_telemetry_profile_status["live_retry_active"] is True
+    jetzt[0] = 2002.0
+    daten["fleet_telemetry_received_at"] = 2_002_000
+    daten["fleet_telemetry_field_received_at"]["PackVoltage"] = 2_002_000
+    daten["fleet_telemetry_field_previous_received_at"] = {
+        "PackVoltage": 2_001_000,
+    }
+    app._fleet_telemetrie_profile_aktualisieren("veh-1", daten)
+
+    assert daten["telemetry_profile"] == "live"
+    assert daten["telemetry_config_synced"] is True
+    assert daten["telemetry_live_retry_active"] is False
+
+
+@pytest.mark.parametrize("zustand, gang, klima, laden, erwartet", [
+    ("online", None, True, "Stopped", True),
+    ("online", "P", True, "Stopped", True),
+    ("online", "D", True, "Stopped", False),
+    ("online", "R", True, "Stopped", False),
+    ("offline", "P", True, "Stopped", False),
+    ("asleep", "P", True, "Stopped", False),
+    ("online", "P", False, "Stopped", False),
+    ("online", "P", True, "Charging", False),
+])
+def test_standklima_reparatur_beachtet_fahrt_schlaf_und_laden(
+    zustand, gang, klima, laden, erwartet,
+):
+    daten = {
+        "state": zustand,
+        "drive_state": {"shift_state": gang, "speed": None},
+        "climate_state": {"is_climate_on": klima, "climate_keeper_mode": "off"},
+        "charge_state": {"charging_state": laden},
+    }
+    assert app._fleet_telemetrie_profile_standklima_aktiv(daten) is erwartet
+
+
+@pytest.mark.parametrize("abstand, alter, erwartet", [
+    (1000, 0, True), (60000, 0, False), (10, 0, False),
+    (1000, 10000, False), (1000, -1000, False),
+])
+def test_vorklimatisierung_bestätigt_nur_frischen_sekundentakt(
+    camp_profil_überwachung, abstand, alter, erwartet,
+):
+    daten, jetzt, _ = camp_profil_überwachung
+    daten["climate_state"]["climate_keeper_mode"] = "off"
+    letzter = jetzt[0] * 1000 - alter
+    daten["fleet_telemetry_field_received_at"] = {"PackVoltage": letzter}
+    daten["fleet_telemetry_field_previous_received_at"] = {
+        "PackVoltage": letzter - abstand,
+    }
+    assert app._fleet_telemetrie_profile_live_takt_bestaetigt(
+        daten, app._fleet_telemetry_profile_status, jetzt[0],
+    ) is erwartet
+
+
+# © 2026 Erik Schauer, do1ffe@darc.de
