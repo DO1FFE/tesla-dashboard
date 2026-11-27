@@ -8820,4 +8820,73 @@ def test_vorklimatisierung_bestätigt_nur_frischen_sekundentakt(
     ) is erwartet
 
 
+@pytest.mark.parametrize("gang", [None, "P"])
+@pytest.mark.parametrize("klimasignal", ["HvacPowerStateOn", "HvacPowerStatePrecondition"])
+@pytest.mark.parametrize("verzögerung", [0, 7])
+def test_parken_vorklimatisierung_live_temperaturen_wiederholbar(
+    camp_profil_überwachung, gang, klimasignal, verzögerung,
+):
+    daten, jetzt, gesendet = camp_profil_überwachung
+    status = app._fleet_telemetry_profile_status
+    status.update(_bestaetigter_profilstatus("parked", 1900.0))
+    daten["drive_state"] = {"shift_state": gang, "speed": None}
+    daten["climate_state"] = {"climate_keeper_mode": "off", "is_climate_on": False}
+
+    def feld_empfangen(feld, wert):
+        zeitpunkt = int(jetzt[0] * 1000)
+        empfangen = daten["fleet_telemetry_field_received_at"]
+        daten.setdefault("fleet_telemetry_field_previous_received_at", {})[feld] = (
+            empfangen.get(feld)
+        )
+        empfangen[feld] = zeitpunkt
+        daten["fleet_telemetry_received_at"] = zeitpunkt
+        assert app._fleet_telemetrie_setze_feld(daten, feld, wert, zeitpunkt)
+
+    for durchlauf in range(2):
+        assert status["current"] == "parked"
+        assert status["target"] == "parked"
+        vorher = len(gesendet)
+        feld_empfangen("HvacPower", klimasignal)
+        app._fleet_telemetrie_profile_aktualisieren("veh-1", daten)
+        assert gesendet[vorher:] == [("live", jetzt[0])]
+        assert status["target"] == "live"
+        assert status["current"] == "parked"
+
+        # Bei verzögertem Fahrzeug darf LIVE nicht vorzeitig bestätigt werden.
+        for _ in range(verzögerung):
+            jetzt[0] += 1
+            app._fleet_telemetrie_profile_sync_erneut_pruefen()
+            assert status["current"] == "parked"
+        if verzögerung:
+            assert status["live_retry_active"] is True
+
+        for temperatur in (4.7, 18.5, 23.0):
+            jetzt[0] += 1
+            feld_empfangen("PackVoltage", 390 + temperatur / 10)
+            feld_empfangen("InsideTemp", temperatur)
+            feld_empfangen("OutsideTemp", -2.5)
+            feld_empfangen("ModuleTempMin", temperatur - 5)
+            feld_empfangen("ModuleTempMax", temperatur - 3)
+            app._fleet_telemetrie_profile_aktualisieren("veh-1", daten)
+            payload = app._subscriber_stream_payload(daten)
+            assert payload["climate_state"]["inside_temp"] == temperatur
+            assert payload["climate_state"]["outside_temp"] == -2.5
+            assert payload["charge_state"]["battery_temp"] == pytest.approx(temperatur - 4)
+        assert status["current"] in {"live", "live_extended"}
+        assert status["config_sync_state"] == "synced"
+        assert status["live_retry_active"] is False
+
+        # Klima aus, Parkfrist abwarten, dann denselben Übergang erneut prüfen.
+        jetzt[0] += 1
+        feld_empfangen("HvacPower", "HvacPowerStateOff")
+        app._fleet_telemetrie_profile_aktualisieren("veh-1", daten)
+        assert status["target"] == "parked"
+        jetzt[0] += app.FLEET_TELEMETRIE_PROFILE_PARK_DELAY_SECONDS + 1
+        app._fleet_telemetrie_profile_aktualisieren("veh-1", daten)
+        assert gesendet[-1][0] == "parked"
+        jetzt[0] += 1
+        feld_empfangen("InsideTemp", 10)
+        app._fleet_telemetrie_profile_aktualisieren("veh-1", daten)
+
+
 # © 2026 Erik Schauer, do1ffe@darc.de
